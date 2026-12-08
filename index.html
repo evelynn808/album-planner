@@ -997,7 +997,7 @@
                 const res  = await fetch(`${API_URL}/api/verify-subscription`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ sessionId, userId: currentUser.userId })
+                    body: JSON.stringify({ token: currentUser.token, sessionId })
                 });
                 const data = await res.json();
                 if (data.success) {
@@ -1230,7 +1230,7 @@
                 const res  = await fetch(`${API_URL}/api/create-checkout`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ userId: currentUser.userId, plan })
+                    body: JSON.stringify({ token: currentUser.token, plan })
                 });
                 const data = await res.json();
                 if (res.ok && data.url) window.location.href = data.url;

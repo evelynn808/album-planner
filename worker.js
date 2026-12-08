@@ -179,7 +179,13 @@ Please provide practical, actionable advice for completing this album. Include r
 // Create Stripe checkout session
 async function handleCreateCheckout(request, env) {
   try {
-    const { userId, plan } = await request.json();
+    const { token, plan } = await request.json();
+
+    // The buyer is whoever is logged in, never a userId sent by the browser
+    const userId = await getUserIdFromToken(token, env);
+    if (!userId) {
+      return jsonResponse({ error: 'unauthorized', message: 'Please log in.' }, 401);
+    }
 
     // Plan pricing (in cents)
     const plans = {
@@ -242,7 +248,17 @@ async function handleCreateCheckout(request, env) {
 // Verify subscription after payment
 async function handleVerifySubscription(request, env) {
   try {
-    const { sessionId, userId } = await request.json();
+    const { token, sessionId } = await request.json();
+
+    const userId = await getUserIdFromToken(token, env);
+    if (!userId) {
+      return jsonResponse({ error: 'unauthorized', message: 'Please log in.' }, 401);
+    }
+
+    // sessionId goes into a Stripe URL, so only accept the shape Stripe issues
+    if (typeof sessionId !== 'string' || !/^cs_(test|live)_[A-Za-z0-9]+$/.test(sessionId)) {
+      return jsonResponse({ error: 'Invalid session' }, 400);
+    }
 
     // Retrieve Stripe session
     const stripeResponse = await fetch(
@@ -260,26 +276,35 @@ async function handleVerifySubscription(request, env) {
       return jsonResponse({ error: 'Payment not completed' }, 400);
     }
 
-    // Calculate premium expiry
-    const duration = parseInt(session.metadata.duration);
-    const premiumUntil = new Date();
-    premiumUntil.setDate(premiumUntil.getDate() + duration);
+    // Only the account that started this checkout can redeem it
+    if (session.metadata?.userId !== userId) {
+      return jsonResponse({ error: 'This payment belongs to a different account' }, 403);
+    }
 
-    // Update user to premium
+    // Count from when the checkout was created, not from now, so that
+    // verifying the same session again can never add more time
+    const expiry = new Date(session.created * 1000);
+    expiry.setDate(expiry.getDate() + parseInt(session.metadata.duration, 10));
+
     const userKey = `user:${userId}`;
     const userData = await env.ALBUM_PLANNER_KV.get(userKey, { type: 'json' }) || {};
+    let premiumUntil = userData.premiumUntil ? new Date(userData.premiumUntil) : null;
 
-    await env.ALBUM_PLANNER_KV.put(userKey, JSON.stringify({
-      ...userData,
-      isPremium: true,
-      premiumUntil: premiumUntil.toISOString(),
-      plan: session.metadata.plan,
-      paidAt: new Date().toISOString()
-    }));
+    // Only ever move the expiry forward
+    if (!premiumUntil || expiry > premiumUntil) {
+      premiumUntil = expiry;
+      await env.ALBUM_PLANNER_KV.put(userKey, JSON.stringify({
+        ...userData,
+        isPremium: true,
+        premiumUntil: premiumUntil.toISOString(),
+        plan: session.metadata.plan,
+        paidAt: new Date(session.created * 1000).toISOString()
+      }));
+    }
 
     return jsonResponse({
       success: true,
-      isPremium: true,
+      isPremium: premiumUntil > new Date(),
       premiumUntil: premiumUntil.toISOString()
     });
 
@@ -303,6 +328,11 @@ function jsonResponse(data, status = 200) {
 }
 
 // --- AUTH HELPERS ---
+
+async function getUserIdFromToken(token, env) {
+  if (!token) return null;
+  return env.ALBUM_PLANNER_KV.get(`token:${token}`);
+}
 
 async function hashPassword(password) {
   const encoder = new TextEncoder();
